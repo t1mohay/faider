@@ -13,14 +13,18 @@ import './App.css'
 
 interface Settings {
   url: string
-  faderId: number
-  /** Минимальный интервал между отправками, мс. 0 — слать каждое изменение. */
+  /** Сколько фейдеров на экране; их номера — 1..faderCount (номер = id в сообщениях и номер CC на плате). */
+  faderCount: number
+  /** К какому фейдеру применяются «Тестовые действия». */
+  testFader: number
+  /** Минимальный интервал между отправками одного фейдера, мс. 0 — слать каждое изменение. */
   throttleMs: number
 }
 
 const SETTINGS_KEY = 'fader-ui:settings'
 const SERVER_PORT = 8765
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]']
+const MAX_FADERS = 16
 
 /**
  * Сервер на том же компьютере, что отдал страницу: открыли http://192.168.1.42:5173 на телефоне —
@@ -42,16 +46,22 @@ function isLocalUrl(url: string): boolean {
 
 const DEFAULT_SETTINGS: Settings = {
   url: import.meta.env.VITE_WS_URL || defaultUrl(),
-  faderId: 1,
+  faderCount: 2,
+  testFader: 1,
   throttleMs: 20,
 }
+
+const clampCount = (n: number) => Math.min(MAX_FADERS, Math.max(1, Math.round(n) || 1))
 
 let startupLogged = false
 
 function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY)
-    const s: Settings = raw ? { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } : DEFAULT_SETTINGS
+    // faderId из старых версий (один фейдер) просто отбрасываем
+    const { faderId: _old, ...saved } = raw ? JSON.parse(raw) : {}
+    const s: Settings = { ...DEFAULT_SETTINGS, ...saved }
+    s.faderCount = clampCount(s.faderCount)
     // сохранённый localhost на устройстве, открытом по IP, указывает на само устройство, а не на ПК
     if (isLocalUrl(s.url) && !LOCAL_HOSTS.includes(location.hostname)) s.url = defaultUrl()
     return s
@@ -60,7 +70,7 @@ function loadSettings(): Settings {
   }
 }
 
-/** Кто последним подвинул фейдер — показывается под фейдером. */
+/** Кто последним подвинул фейдер — показывается под ним. */
 interface LastChange {
   source: FaderSource | 'me'
   by?: number
@@ -69,11 +79,19 @@ interface LastChange {
 function describeChange(c: LastChange): string {
   if (c.source === 'me') return 'вы'
   if (c.source === 'hw') return 'физический фейдер'
-  return c.by !== undefined ? `другой интерфейс (клиент #${c.by})` : 'другой интерфейс'
+  return c.by !== undefined ? `клиент #${c.by}` : 'другой интерфейс'
 }
 
 function describeOwner(owner: Exclude<LockOwner, null>): string {
-  return owner === 'hw' ? 'физический фейдер' : `другой интерфейс (клиент #${owner})`
+  return owner === 'hw' ? 'физический фейдер' : `клиент #${owner}`
+}
+
+/** Ограничение частоты отправки — своё у каждого фейдера, чтобы два пальца не мешали друг другу. */
+interface Throttle {
+  /** Значение, ждущее отправки. */
+  pending: number | null
+  timer: number | null
+  lastSendTime: number
 }
 
 /** За какое время считаем средний и максимальный отклик. */
@@ -82,36 +100,49 @@ const RTT_WINDOW_MS = 5000
 export default function App() {
   const { entries, log, clear, verbose, setVerbose } = useLogger()
   const [myClientId, setMyClientId] = useState<number | null>(null)
-  const [lastChange, setLastChange] = useState<LastChange | null>(null)
-  /** Кто сейчас управляет выбранным фейдером (захват на сервере). */
-  const [owner, setOwner] = useState<LockOwner>(null)
+  /** Положения фейдеров по номеру; нет записи — 0. Хранятся и для скрытых (если уменьшили количество). */
+  const [values, setValues] = useState<Record<number, number>>({})
+  const [lastChange, setLastChange] = useState<Record<number, LastChange>>({})
+  /** Кто сейчас управляет каждым фейдером (захват на сервере); свободные — нет записи. */
+  const [locks, setLocks] = useState<Record<number, Exclude<LockOwner, null>>>({})
   /** Физическое устройство на сервере; null — пока нет соединения. */
   const [hwStatus, setHwStatus] = useState<HwStatusMessage | null>(null)
-  /** Пока пользователь держит ручку, значения с сервера её не двигают — иначе она прыгает под пальцем. */
-  const draggingRef = useRef(false)
+
   // refs объявлены до useWebSocket — они нужны обработчику входящих сообщений
-  const lastSentValueRef = useRef<number | null>(null)
-  const settingsRef = useRef<Settings | null>(null)
+  /** Фейдеры, которые пользователь сейчас держит: значения с сервера их не двигают. На телефоне — хоть два сразу. */
+  const draggingRef = useRef(new Set<number>())
+  const lastSentValueRef = useRef(new Map<number, number>())
   const myClientIdRef = useRef<number | null>(null)
-  /** Захваты всех фейдеров — чтобы при смене «ID фейдера» сразу знать, занят ли он. */
   const locksRef = useRef(new Map<number, Exclude<LockOwner, null>>())
-  const pendingRef = useRef<number | null>(null)
-  const timerRef = useRef<number | null>(null)
+  const throttlesRef = useRef(new Map<number, Throttle>())
   const wsSendRef = useRef<((payload: unknown) => boolean) | null>(null)
   /** seq → когда отправили (performance.now). Ответ ack с тем же seq даёт отклик «туда-обратно». */
   const sentAtRef = useRef(new Map<number, number>())
   /** Замеры отклика за последние RTT_WINDOW_MS. */
   const rttSamplesRef = useRef<{ at: number; ms: number }[]>([])
-  /** Последний пришедший state; применяется раз за кадр — промежуточные рисовать незачем. */
-  const incomingRef = useRef<StateMessage | null>(null)
+  /** Последний пришедший state по каждому фейдеру; применяются раз за кадр — промежуточные рисовать незачем. */
+  const incomingRef = useRef(new Map<number, StateMessage>())
   const frameRef = useRef<number | null>(null)
 
-  /** Отменить отложенную (троттлинг) отправку. */
-  const cancelPending = useCallback(() => {
-    if (timerRef.current !== null) clearTimeout(timerRef.current)
-    timerRef.current = null
-    pendingRef.current = null
+  const throttleOf = useCallback((id: number): Throttle => {
+    let t = throttlesRef.current.get(id)
+    if (!t) {
+      t = { pending: null, timer: null, lastSendTime: 0 }
+      throttlesRef.current.set(id, t)
+    }
+    return t
   }, [])
+
+  /** Отменить отложенную (троттлинг) отправку фейдера. */
+  const cancelPending = useCallback(
+    (id: number) => {
+      const t = throttleOf(id)
+      if (t.timer !== null) clearTimeout(t.timer)
+      t.timer = null
+      t.pending = null
+    },
+    [throttleOf],
+  )
 
   const handleServerMessage = useCallback(
     (msg: ServerMessage) => {
@@ -119,7 +150,7 @@ export default function App() {
         setMyClientId(msg.clientId)
         myClientIdRef.current = msg.clientId
         locksRef.current.clear()
-        setOwner(null)
+        setLocks({})
         return
       }
       if (msg.type === 'hw-status') {
@@ -129,16 +160,15 @@ export default function App() {
       if (msg.type === 'lock') {
         if (msg.owner === null) locksRef.current.delete(msg.id)
         else locksRef.current.set(msg.id, msg.owner)
-        if (msg.id !== settingsRef.current?.faderId) return
-        setOwner(msg.owner)
+        setLocks(Object.fromEntries(locksRef.current))
         const me = myClientIdRef.current
-        if (msg.owner !== null && msg.owner !== me && draggingRef.current) {
+        if (msg.owner !== null && msg.owner !== me && draggingRef.current.has(msg.id)) {
           // кто-то взял фейдер раньше нас (или двинули железо) — бросаем ручку, следом придёт state с его значением
-          draggingRef.current = false
-          cancelPending()
-          log('warn', `Фейдер занят: ${describeOwner(msg.owner)} — движение прервано`)
+          draggingRef.current.delete(msg.id)
+          cancelPending(msg.id)
+          log('warn', `Фейдер #${msg.id} занят: ${describeOwner(msg.owner)} — движение прервано`)
         }
-        if (msg.owner === me && msg.held && !draggingRef.current) {
+        if (msg.owner === me && msg.held && !draggingRef.current.has(msg.id)) {
           // захват пришёл, когда ручку уже отпустили или движение прервали — отдаём фейдер обратно
           wsSendRef.current?.({ type: 'release', id: msg.id })
         }
@@ -152,21 +182,27 @@ export default function App() {
         rttSamplesRef.current.push({ at: now, ms: now - sentAt })
         return
       }
-      if (msg.id !== settingsRef.current?.faderId) return
-      // Значения приходят десятками в секунду, а экран обновляется раз в кадр: копим последнее
-      // и применяем перед отрисовкой. Во фоновой вкладке кадров нет — применится, когда её откроют.
-      incomingRef.current = msg
+      // Значения приходят десятками в секунду, а экран обновляется раз в кадр: копим последнее по каждому
+      // фейдеру и применяем перед отрисовкой. Во фоновой вкладке кадров нет — применится, когда её откроют.
+      incomingRef.current.set(msg.id, msg)
       if (frameRef.current !== null) return
       frameRef.current = requestAnimationFrame(() => {
         frameRef.current = null
-        const m = incomingRef.current
-        incomingRef.current = null
-        // за кадр могли сменить «ID фейдера» или взять ручку
-        if (!m || m.id !== settingsRef.current?.faderId || draggingRef.current) return
-        setValue(m.value)
-        // чтобы следующее движение ручкой не посчиталось «тем же значением» и ушло на сервер
-        lastSentValueRef.current = m.value
-        setLastChange({ source: m.source, by: m.by })
+        const batch = [...incomingRef.current.values()]
+        incomingRef.current.clear()
+        const nextValues: Record<number, number> = {}
+        const nextChanges: Record<number, LastChange> = {}
+        for (const m of batch) {
+          // ручку держат — не дёргаем её из-под пальца
+          if (draggingRef.current.has(m.id)) continue
+          nextValues[m.id] = m.value
+          nextChanges[m.id] = { source: m.source, by: m.by }
+          // чтобы следующее движение ручкой не посчиталось «тем же значением» и ушло на сервер
+          lastSentValueRef.current.set(m.id, m.value)
+        }
+        if (Object.keys(nextValues).length === 0) return
+        setValues((prev) => ({ ...prev, ...nextValues }))
+        setLastChange((prev) => ({ ...prev, ...nextChanges }))
       })
     },
     [log, cancelPending],
@@ -176,18 +212,17 @@ export default function App() {
   wsSendRef.current = ws.send
 
   const [settings, setSettings] = useState<Settings>(loadSettings)
-  const [value, setValue] = useState(0)
-  const [lastSent, setLastSent] = useState<number | null>(null)
+  const [lastSent, setLastSent] = useState<string | null>(null)
   const [seq, setSeq] = useState(0)
   const [rate, setRate] = useState(0)
   const [rtt, setRtt] = useState<RttStats | null>(null)
   const [manual, setManual] = useState('64')
 
-  settingsRef.current = settings
+  const faderIds = Array.from({ length: settings.faderCount }, (_, i) => i + 1)
+  // количество могли уменьшить — тогда тестовые действия идут к последнему фейдеру
+  const testFader = Math.min(Math.max(1, settings.testFader), settings.faderCount)
 
-  // refs для троттлинга — чтобы не зависеть от перерисовок
   const seqRef = useRef(0)
-  const lastSendTimeRef = useRef(0)
   const sendTimesRef = useRef<number[]>([])
 
   useEffect(() => {
@@ -232,82 +267,120 @@ export default function App() {
   }, [])
 
   const sendValue = useCallback(
-    (v: number, force = false) => {
-      if (!force && lastSentValueRef.current === v) return // не дублируем одно и то же значение
+    (id: number, v: number, force = false) => {
+      if (!force && lastSentValueRef.current.get(id) === v) return // не дублируем одно и то же значение
       seqRef.current += 1
       const sentAt = performance.now()
-      const ok = ws.send(makeFaderMessage(settings.faderId, v, seqRef.current))
+      const ok = ws.send(makeFaderMessage(id, v, seqRef.current))
       if (ok) sentAtRef.current.set(seqRef.current, sentAt)
       setSeq(seqRef.current)
-      lastSendTimeRef.current = performance.now()
+      throttleOf(id).lastSendTime = performance.now()
       if (ok) {
-        lastSentValueRef.current = v
-        setLastSent(v)
+        lastSentValueRef.current.set(id, v)
+        setLastSent(`#${id}: ${v}`)
         sendTimesRef.current.push(performance.now())
       }
     },
-    [ws.send, settings.faderId],
+    [ws.send, throttleOf],
   )
 
   /** Отправка с ограничением частоты: первое — сразу, дальше не чаще throttleMs, последнее значение всегда уходит. */
   const scheduleSend = useCallback(
-    (v: number) => {
-      const wait = settings.throttleMs - (performance.now() - lastSendTimeRef.current)
+    (id: number, v: number) => {
+      const t = throttleOf(id)
+      const wait = settings.throttleMs - (performance.now() - t.lastSendTime)
       if (wait <= 0) {
-        sendValue(v)
+        sendValue(id, v)
         return
       }
-      pendingRef.current = v
-      if (timerRef.current !== null) return
-      timerRef.current = window.setTimeout(() => {
-        timerRef.current = null
-        if (pendingRef.current !== null) {
-          const p = pendingRef.current
-          pendingRef.current = null
-          sendValue(p)
+      t.pending = v
+      if (t.timer !== null) return
+      t.timer = window.setTimeout(() => {
+        t.timer = null
+        if (t.pending !== null) {
+          const p = t.pending
+          t.pending = null
+          sendValue(id, p)
         }
       }, wait)
     },
-    [settings.throttleMs, sendValue],
+    [settings.throttleMs, sendValue, throttleOf],
   )
 
   useEffect(() => () => {
-    if (timerRef.current !== null) clearTimeout(timerRef.current)
+    for (const t of throttlesRef.current.values()) if (t.timer !== null) clearTimeout(t.timer)
+    // пересоздать: после повторного монтирования (dev) «таймер ещё идёт» заблокировал бы отправку
+    throttlesRef.current = new Map()
     if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
-    // обнулить: после повторного монтирования (dev) «таймер ещё идёт» заблокировал бы отправку и приём
-    timerRef.current = null
+    // обнулить: иначе после повторного монтирования (dev) входящие значения перестанут применяться
     frameRef.current = null
   }, [])
 
-  const lockedByOther = owner !== null && owner !== myClientId
+  const isConnected = ws.status === 'connected'
+  const isReconnecting = ws.status === 'reconnecting'
+  // «занят» — есть соединение или мы его добиваемся; кнопка тогда «Отключить»
+  const isBusy = ws.status === 'connecting' || isReconnecting || isConnected
 
-  const handleChange = (v: number) => {
-    setValue(v)
-    setLastChange({ source: 'me' })
-    scheduleSend(v)
+  const ownerOf = (id: number) => locks[id]
+  const lockedByOther = (id: number) => {
+    const owner = ownerOf(id)
+    return owner !== undefined && owner !== myClientId
   }
 
-  const setExact = (v: number) => {
-    if (lockedByOther) return
+  /**
+   * Своё изменение новее любого значения, ждущего кадра: иначе в следующем кадре старое значение
+   * с сервера перезапишет наше (в фоновой вкладке кадра можно ждать сколько угодно).
+   */
+  const dropIncoming = (id: number) => incomingRef.current.delete(id)
+
+  const handleChange = (id: number, v: number) => {
+    dropIncoming(id)
+    setValues((prev) => ({ ...prev, [id]: v }))
+    setLastChange((prev) => ({ ...prev, [id]: { source: 'me' } }))
+    scheduleSend(id, v)
+  }
+
+  const handleGrab = (id: number) => {
+    draggingRef.current.add(id)
+    // без соединения захватывать нечего — не шумим в логе «НЕ отправлено»
+    if (isConnected) ws.send({ type: 'grab', id })
+  }
+
+  const handleRelease = useCallback(
+    (id: number) => {
+      // последнее значение должно уйти до release, иначе оно опоздает и отбросится как «не по захвату»
+      const p = throttleOf(id).pending
+      cancelPending(id)
+      if (p !== null) sendValue(id, p)
+      draggingRef.current.delete(id)
+      if (wsSendRef.current && ws.status === 'connected') wsSendRef.current({ type: 'release', id })
+    },
+    [throttleOf, cancelPending, sendValue, ws.status],
+  )
+
+  const setExact = (id: number, v: number) => {
+    if (lockedByOther(id)) return
     const c = clampFader(v)
-    setValue(c)
-    setLastChange({ source: 'me' })
-    sendValue(c, true)
+    dropIncoming(id)
+    setValues((prev) => ({ ...prev, [id]: c }))
+    setLastChange((prev) => ({ ...prev, [id]: { source: 'me' } }))
+    sendValue(id, c, true)
   }
 
-  // переключили «ID фейдера» — показать, занят ли он
+  // уменьшили количество, пока держали скрытый теперь фейдер, — отпустить, иначе он останется занятым на сервере
   useEffect(() => {
-    setOwner(locksRef.current.get(settings.faderId) ?? null)
-  }, [settings.faderId])
+    for (const id of [...draggingRef.current]) if (id > settings.faderCount) handleRelease(id)
+  }, [settings.faderCount, handleRelease])
 
-  // после отключения номер клиента, захват и «кто двигал» больше не актуальны
+  // после отключения номер клиента, захваты и «кто двигал» больше не актуальны
   useEffect(() => {
     if (ws.status !== 'connected') {
       setMyClientId(null)
       myClientIdRef.current = null
-      setOwner(null)
+      locksRef.current.clear()
+      setLocks({})
       setHwStatus(null)
-      setLastChange(null)
+      setLastChange({})
       // ответы на отправленное до обрыва уже не придут
       sentAtRef.current.clear()
       rttSamplesRef.current = []
@@ -326,11 +399,6 @@ export default function App() {
     setRtt(null)
     log('info', 'Счётчики сброшены')
   }
-
-  const isConnected = ws.status === 'connected'
-  const isReconnecting = ws.status === 'reconnecting'
-  // «занят» — есть соединение или мы его добиваемся; кнопка тогда «Отключить»
-  const isBusy = ws.status === 'connecting' || isReconnecting || isConnected
 
   return (
     <div className="app">
@@ -362,37 +430,42 @@ export default function App() {
 
       <main className="layout">
         <section className="panel fader-panel">
-          <Fader
-            label={`Фейдер #${settings.faderId}`}
-            value={value}
-            disabled={lockedByOther}
-            onChange={handleChange}
-            onGrab={() => {
-              draggingRef.current = true
-              // без соединения захватывать нечего — не шумим в логе «НЕ отправлено»
-              if (isConnected) ws.send({ type: 'grab', id: settings.faderId })
-            }}
-            onRelease={(v) => {
-              // последнее значение должно уйти до release, иначе оно опоздает и отбросится как «не по захвату»
-              const p = pendingRef.current
-              cancelPending()
-              if (p !== null) sendValue(p)
-              draggingRef.current = false
-              if (isConnected) ws.send({ type: 'release', id: settings.faderId })
-              log('info', `Фейдер отпущен на ${v}`)
-            }}
-          />
+          <div className="faders">
+            {faderIds.map((id) => {
+              const owner = ownerOf(id)
+              const locked = lockedByOther(id)
+              const change = lastChange[id]
+              return (
+                <div className="fader-strip" key={id}>
+                  <Fader
+                    label={`Фейдер #${id}`}
+                    value={values[id] ?? 0}
+                    disabled={locked}
+                    onChange={(v) => handleChange(id, v)}
+                    onGrab={() => handleGrab(id)}
+                    onRelease={(v) => {
+                      handleRelease(id)
+                      log('info', `Фейдер #${id} отпущен на ${v}`)
+                    }}
+                  />
+                  {isConnected && (
+                    <p className={`fader-strip__note${locked ? ' is-locked' : ''}`}>
+                      {locked && owner !== undefined
+                        ? `Занят: ${describeOwner(owner)}`
+                        : change
+                          ? `Двигал: ${describeChange(change)}`
+                          : 'Ещё не двигали'}
+                    </p>
+                  )}
+                </div>
+              )
+            })}
+          </div>
           {isReconnecting && <p className="hint">Связь потеряна — переподключаемся, значения пока не отправляются</p>}
           {!isConnected && !isReconnecting && (
             <p className="hint">Нет соединения — значения не отправляются (видно в логах)</p>
           )}
-          {isConnected && lockedByOther && <p className="hint">Сейчас управляет: {describeOwner(owner)}</p>}
-          {isConnected && (
-            <p className="muted small">
-              {lastChange ? `Последним двигал: ${describeChange(lastChange)}` : 'Фейдер ещё никто не двигал'}
-              {myClientId !== null && <> · вы клиент #{myClientId}</>}
-            </p>
-          )}
+          {isConnected && myClientId !== null && <p className="muted small fader-panel__me">Вы клиент #{myClientId}</p>}
         </section>
 
         <div className="side">
@@ -422,9 +495,22 @@ export default function App() {
           <section className="panel controls">
             <h2>Тестовые действия</h2>
             <div className="row">
-              <button disabled={lockedByOther} onClick={() => setExact(0)}>0</button>
-              <button disabled={lockedByOther} onClick={() => setExact(64)}>64</button>
-              <button disabled={lockedByOther} onClick={() => setExact(FADER_MAX)}>127</button>
+              <label className="field">
+                Фейдер
+                <select
+                  value={testFader}
+                  onChange={(e) => setSettings((s) => ({ ...s, testFader: Number(e.target.value) }))}
+                >
+                  {faderIds.map((id) => (
+                    <option key={id} value={id}>
+                      #{id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button disabled={lockedByOther(testFader)} onClick={() => setExact(testFader, 0)}>0</button>
+              <button disabled={lockedByOther(testFader)} onClick={() => setExact(testFader, 64)}>64</button>
+              <button disabled={lockedByOther(testFader)} onClick={() => setExact(testFader, FADER_MAX)}>127</button>
               <input
                 type="number"
                 min={0}
@@ -433,8 +519,14 @@ export default function App() {
                 onChange={(e) => setManual(e.target.value)}
                 className="num"
               />
-              <button disabled={lockedByOther} onClick={() => setExact(Number(manual) || 0)}>Отправить</button>
-              <button disabled={lockedByOther} onClick={() => sendValue(value, true)} title="Повторно отправить текущее значение">
+              <button disabled={lockedByOther(testFader)} onClick={() => setExact(testFader, Number(manual) || 0)}>
+                Отправить
+              </button>
+              <button
+                disabled={lockedByOther(testFader)}
+                onClick={() => sendValue(testFader, values[testFader] ?? 0, true)}
+                title="Повторно отправить текущее значение"
+              >
                 Повторить
               </button>
             </div>
@@ -442,13 +534,14 @@ export default function App() {
             <h2>Настройки</h2>
             <div className="row">
               <label className="field">
-                ID фейдера
+                Количество фейдеров
                 <input
                   type="number"
-                  min={0}
+                  min={1}
+                  max={MAX_FADERS}
                   className="num"
-                  value={settings.faderId}
-                  onChange={(e) => setSettings((s) => ({ ...s, faderId: Math.max(0, Number(e.target.value) || 0) }))}
+                  value={settings.faderCount}
+                  onChange={(e) => setSettings((s) => ({ ...s, faderCount: clampCount(Number(e.target.value)) }))}
                 />
               </label>
               <label className="field">
@@ -464,7 +557,8 @@ export default function App() {
               </label>
             </div>
             <p className="muted small">
-              Формат сообщения: <code>{'{"type":"fader","id":1,"value":0..127,"seq":N,"ts":ms}'}</code>
+              Номер фейдера = <code>id</code> в сообщении и номер CC на плате. Формат:{' '}
+              <code>{'{"type":"fader","id":1,"value":0..127,"seq":N,"ts":ms}'}</code>
             </p>
           </section>
         </div>

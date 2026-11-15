@@ -16,7 +16,8 @@ interface StatusPanelProps {
   onRetryNow: () => void
   rate: number
   rtt: RttStats | null
-  lastSent: number | null
+  /** Последнее отправленное, например «#2: 64». */
+  lastSent: string | null
   seq: number
   onResetStats: () => void
 }

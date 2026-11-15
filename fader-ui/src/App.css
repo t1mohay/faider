@@ -56,16 +56,23 @@ input:disabled, select:disabled { opacity: .6; }
 
 .layout {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  /* колонка фейдеров по ширине их ряда; если не помещается — ряд прокручивается, а не давит правую колонку */
+  grid-template-columns: minmax(220px, max-content) minmax(320px, 1fr);
   grid-template-areas: 'fader side' 'log log';
   gap: 16px;
 }
-.fader-panel { grid-area: fader; }
+.fader-panel { grid-area: fader; min-width: 0; }
+/* ряд фейдеров микшера */
+.faders { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+.fader-strip { display: flex; flex-direction: column; align-items: center; flex-shrink: 0; width: 120px; }
+.fader-strip__note { margin: 6px 0 0; font-size: 11px; color: var(--muted); text-align: center; min-height: 2.6em; }
+.fader-strip__note.is-locked { color: var(--warn); }
+.fader-panel__me { text-align: center; }
 .side { grid-area: side; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .log { grid-area: log; }
 
 @media (max-width: 640px) {
-  .layout { grid-template-columns: 1fr; grid-template-areas: 'fader' 'side' 'log'; }
+  .layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'fader' 'side' 'log'; }
 }
 
 .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
