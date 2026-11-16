@@ -46,7 +46,7 @@ function isLocalUrl(url: string): boolean {
 
 const DEFAULT_SETTINGS: Settings = {
   url: import.meta.env.VITE_WS_URL || defaultUrl(),
-  faderCount: 2,
+  faderCount: 9,
   testFader: 1,
   throttleMs: 20,
 }

@@ -14,7 +14,7 @@ const hw = new HwManager(
   [
     serialTransport(config.hwBaud),
     usbMidiTransport(),
-    simTransport({ everyMs: config.simHwMs, faderId: config.simHwId, channel: config.midiChannel }),
+    simTransport({ everyMs: config.simHwMs, faderIds: config.simHwIds, channel: config.midiChannel }),
   ],
   {
     onValue: (id, value) => setFader(id, value, 'hw'),

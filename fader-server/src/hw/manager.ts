@@ -151,7 +151,12 @@ export class HwManager {
   sendFader(id: number, value: number) {
     if (!this.conn || id > MIDI_CC_MAX) return
     this.lastSent.set(id, { value, at: this.now() })
-    this.conn.send(controlChange(this.opts.channel, id, value))
+    try {
+      this.conn.send(controlChange(this.opts.channel, id, value))
+    } catch (err) {
+      this.lastSent.delete(id)
+      log.error(`Не удалось отправить fader#${id} на устройство: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
   /** Опрос раз в pollMs: появление/пропажа устройств. Возвращает функцию остановки. */

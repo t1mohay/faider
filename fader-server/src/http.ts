@@ -1,6 +1,8 @@
 import express from 'express'
 import type { NextFunction, Request, Response } from 'express'
+import { presetsFile } from './config.js'
 import { log } from './logger.js'
+import { createPresetStore } from './presets.js'
 import { FADER_MAX, FADER_MIN } from './protocol.js'
 import { resetState, snapshot, state } from './state.js'
 import { setFader } from './ws.js'
@@ -31,14 +33,22 @@ async function tick(){
 setInterval(tick, 300); tick();
 </script></body></html>`
 
-export function createApp() {
+function readPresetName(req: Request, res: Response): string | null {
+  const input = (req.body as { name?: unknown } | undefined)?.name
+  const name = typeof input === 'string' ? input.trim() : ''
+  if (name && name.length <= 100) return name
+  res.status(400).json({ error: 'name должен быть строкой длиной от 1 до 100 символов' })
+  return null
+}
+
+export function createApp(presets = createPresetStore(presetsFile)) {
   const app = express()
   app.use(express.json())
 
   // CORS — чтобы фронт с другого порта (Vite, 5173) мог дёргать HTTP-ручки
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Access-Control-Allow-Origin', '*')
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS')
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS')
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
     if (req.method === 'OPTIONS') {
       res.sendStatus(204)
@@ -74,6 +84,70 @@ export function createApp() {
   app.get('/api/history', (req: Request, res: Response) => {
     const limit = Math.max(1, Math.min(Number(req.query.limit) || 100, state.history.length || 1))
     res.json(state.history.slice(-limit))
+  })
+
+  app.get('/api/presets', async (_req: Request, res: Response) => {
+    res.json(await presets.list())
+  })
+
+  app.post('/api/presets', async (req: Request, res: Response) => {
+    const name = readPresetName(req, res)
+    if (name === null) return
+    const faders = [...state.faders.values()].map(({ id, value }) => ({ id, value })).sort((a, b) => a.id - b.id)
+    if (faders.length === 0) {
+      res.status(409).json({ error: 'Сначала задайте положение хотя бы одного фейдера' })
+      return
+    }
+    res.status(201).json(await presets.save(name, faders))
+  })
+
+  app.patch<{ id: string }>('/api/presets/:id', async (req, res) => {
+    const name = readPresetName(req, res)
+    if (name === null) return
+    const preset = await presets.rename(req.params.id, name)
+    if (!preset) {
+      res.status(404).json({ error: 'Пресет не найден' })
+      return
+    }
+    res.json(preset)
+  })
+
+  app.delete<{ id: string }>('/api/presets/:id', async (req, res) => {
+    const preset = await presets.remove(req.params.id)
+    if (!preset) {
+      res.status(404).json({ error: 'Пресет не найден' })
+      return
+    }
+    res.status(204).end()
+  })
+
+  app.post('/api/presets/:id/apply', async (req: Request, res: Response) => {
+    const preset = (await presets.list()).find(({ id }) => id === req.params.id)
+    if (!preset) {
+      res.status(404).json({ error: 'Пресет не найден' })
+      return
+    }
+    const lockedFaderIds = preset.faders.filter(({ id }) => state.locks.has(id)).map(({ id }) => id)
+    if (lockedFaderIds.length > 0) {
+      res.status(409).json({ error: 'Фейдеры пресета заняты', lockedFaderIds })
+      return
+    }
+    for (const { id, value } of preset.faders) setFader(id, value, 'client')
+    res.json(preset)
+  })
+
+  app.use('/api/presets', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const type = (err as { type?: string } | null)?.type
+    if (type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Ожидалось корректное тело JSON' })
+      return
+    }
+    if (type === 'entity.too.large') {
+      res.status(413).json({ error: 'Слишком большое тело запроса' })
+      return
+    }
+    log.error(`Пресеты: ${err instanceof Error ? err.message : String(err)}`)
+    res.status(500).json({ error: 'Не удалось обработать пресеты' })
   })
 
   /**
