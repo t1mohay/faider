@@ -57,7 +57,7 @@ input:disabled, select:disabled { opacity: .6; }
 .layout {
   display: grid;
   /* колонка фейдеров по ширине их ряда; если не помещается — ряд прокручивается, а не давит правую колонку */
-  grid-template-columns: minmax(220px, max-content) minmax(320px, 1fr);
+  grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);
   grid-template-areas: 'fader side' 'log log';
   gap: 16px;
 }
@@ -68,6 +68,11 @@ input:disabled, select:disabled { opacity: .6; }
 .fader-strip__note { margin: 6px 0 0; font-size: 11px; color: var(--muted); text-align: center; min-height: 2.6em; }
 .fader-strip__note.is-locked { color: var(--warn); }
 .fader-panel__me { text-align: center; }
+.preset-bar { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.preset-bar .field { min-width: 110px; }
+.preset-bar__name { flex: 1; }
+.preset-bar__state { align-self: center; color: var(--ok); font-size: 12px; }
+.preset-bar__state.is-dirty { color: var(--warn); }
 .side { grid-area: side; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .log { grid-area: log; }
 

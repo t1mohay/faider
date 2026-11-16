@@ -13,8 +13,6 @@ import './App.css'
 
 interface Settings {
   url: string
-  /** Сколько фейдеров на экране; их номера — 1..faderCount (номер = id в сообщениях и номер CC на плате). */
-  faderCount: number
   /** К какому фейдеру применяются «Тестовые действия». */
   testFader: number
   /** Минимальный интервал между отправками одного фейдера, мс. 0 — слать каждое изменение. */
@@ -22,9 +20,47 @@ interface Settings {
 }
 
 const SETTINGS_KEY = 'fader-ui:settings'
+const PRESETS_KEY = 'fader-ui:presets'
 const SERVER_PORT = 8765
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]']
-const MAX_FADERS = 16
+const FADER_COUNT = 9
+const DEFAULT_PRESET_COUNT = 4
+
+interface Preset {
+  id: string
+  name: string
+  values: number[]
+}
+
+function makeDefaultPresets(): Preset[] {
+  return Array.from({ length: DEFAULT_PRESET_COUNT }, (_, i) => ({
+    id: `preset-${i + 1}`,
+    name: `Пресет ${i + 1}`,
+    values: Array(FADER_COUNT).fill(0),
+  }))
+}
+
+function loadPresets(): Preset[] {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY)
+    if (!raw) return makeDefaultPresets()
+    const data: unknown = JSON.parse(raw)
+    if (!Array.isArray(data)) return makeDefaultPresets()
+    const presets = data.flatMap((item): Preset[] => {
+      if (!item || typeof item !== 'object') return []
+      const p = item as Partial<Preset>
+      if (typeof p.id !== 'string' || typeof p.name !== 'string' || !Array.isArray(p.values)) return []
+      const values = Array.from({ length: FADER_COUNT }, (_, i) => {
+        const value = p.values?.[i]
+        return typeof value === 'number' && Number.isFinite(value) ? clampFader(value) : 0
+      })
+      return [{ id: p.id, name: p.name.slice(0, 32), values }]
+    })
+    return presets.length ? presets : makeDefaultPresets()
+  } catch {
+    return makeDefaultPresets()
+  }
+}
 
 /**
  * Сервер на том же компьютере, что отдал страницу: открыли http://192.168.1.42:5173 на телефоне —
@@ -46,22 +82,19 @@ function isLocalUrl(url: string): boolean {
 
 const DEFAULT_SETTINGS: Settings = {
   url: import.meta.env.VITE_WS_URL || defaultUrl(),
-  faderCount: 2,
   testFader: 1,
   throttleMs: 20,
 }
-
-const clampCount = (n: number) => Math.min(MAX_FADERS, Math.max(1, Math.round(n) || 1))
 
 let startupLogged = false
 
 function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY)
-    // faderId из старых версий (один фейдер) просто отбрасываем
-    const { faderId: _old, ...saved } = raw ? JSON.parse(raw) : {}
+    // удаляем старые настройки количества/номера: интерфейс всегда показывает 9 фейдеров
+    const { faderId: _oldId, faderCount: _oldCount, ...saved } = raw ? JSON.parse(raw) : {}
     const s: Settings = { ...DEFAULT_SETTINGS, ...saved }
-    s.faderCount = clampCount(s.faderCount)
+    s.testFader = Math.min(FADER_COUNT, Math.max(1, Math.round(s.testFader) || 1))
     // сохранённый localhost на устройстве, открытом по IP, указывает на само устройство, а не на ПК
     if (isLocalUrl(s.url) && !LOCAL_HOSTS.includes(location.hostname)) s.url = defaultUrl()
     return s
@@ -212,15 +245,20 @@ export default function App() {
   wsSendRef.current = ws.send
 
   const [settings, setSettings] = useState<Settings>(loadSettings)
+  const [presets, setPresets] = useState<Preset[]>(loadPresets)
+  const [activePresetId, setActivePresetId] = useState(() => loadPresets()[0]?.id ?? 'preset-1')
   const [lastSent, setLastSent] = useState<string | null>(null)
   const [seq, setSeq] = useState(0)
   const [rate, setRate] = useState(0)
   const [rtt, setRtt] = useState<RttStats | null>(null)
   const [manual, setManual] = useState('64')
 
-  const faderIds = Array.from({ length: settings.faderCount }, (_, i) => i + 1)
-  // количество могли уменьшить — тогда тестовые действия идут к последнему фейдеру
-  const testFader = Math.min(Math.max(1, settings.testFader), settings.faderCount)
+  const faderIds = Array.from({ length: FADER_COUNT }, (_, i) => i + 1)
+  const testFader = Math.min(Math.max(1, settings.testFader), FADER_COUNT)
+  const activePreset = presets.find((preset) => preset.id === activePresetId) ?? presets[0]
+  const presetDirty = activePreset
+    ? faderIds.some((id, index) => (values[id] ?? 0) !== activePreset.values[index])
+    : false
 
   const seqRef = useRef(0)
   const sendTimesRef = useRef<number[]>([])
@@ -232,6 +270,20 @@ export default function App() {
       /* localStorage может быть недоступен — не критично */
     }
   }, [settings])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PRESETS_KEY, JSON.stringify(presets))
+    } catch {
+      /* localStorage может быть недоступен — пресеты останутся до перезагрузки страницы */
+    }
+  }, [presets])
+
+  useEffect(() => {
+    if (!presets.some((preset) => preset.id === activePresetId) && presets[0]) {
+      setActivePresetId(presets[0].id)
+    }
+  }, [presets, activePresetId])
 
   useEffect(() => {
     // флаг на уровне модуля: в dev StrictMode эффекты запускаются дважды
@@ -360,6 +412,8 @@ export default function App() {
 
   const setExact = (id: number, v: number) => {
     if (lockedByOther(id)) return
+    // При мгновенном применении пресета старое значение из троттлинга не должно прийти следом.
+    cancelPending(id)
     const c = clampFader(v)
     dropIncoming(id)
     setValues((prev) => ({ ...prev, [id]: c }))
@@ -367,10 +421,54 @@ export default function App() {
     sendValue(id, c, true)
   }
 
-  // уменьшили количество, пока держали скрытый теперь фейдер, — отпустить, иначе он останется занятым на сервере
-  useEffect(() => {
-    for (const id of [...draggingRef.current]) if (id > settings.faderCount) handleRelease(id)
-  }, [settings.faderCount, handleRelease])
+  const applyPreset = (presetId: string) => {
+    const preset = presets.find((item) => item.id === presetId)
+    if (!preset) return
+    setActivePresetId(preset.id)
+    let skipped = 0
+    faderIds.forEach((id, index) => {
+      if (lockedByOther(id)) {
+        skipped++
+        return
+      }
+      setExact(id, preset.values[index] ?? 0)
+    })
+    log(
+      skipped ? 'warn' : 'info',
+      skipped
+        ? `Пресет «${preset.name}» применён частично: занято фейдеров ${skipped}`
+        : `Применён пресет «${preset.name}»`,
+    )
+  }
+
+  const savePreset = () => {
+    if (!activePreset) return
+    const snapshot = faderIds.map((id) => values[id] ?? 0)
+    setPresets((prev) => prev.map((preset) =>
+      preset.id === activePreset.id ? { ...preset, values: snapshot } : preset,
+    ))
+    log('info', `Значения сохранены в пресет «${activePreset.name}»`)
+  }
+
+  const createPreset = () => {
+    const nextNumber = presets.length + 1
+    const preset: Preset = {
+      id: `preset-${Date.now()}`,
+      name: `Пресет ${nextNumber}`,
+      values: faderIds.map((id) => values[id] ?? 0),
+    }
+    setPresets((prev) => [...prev, preset])
+    setActivePresetId(preset.id)
+    log('info', `Создан пресет «${preset.name}» с текущими значениями`)
+  }
+
+  const deletePreset = () => {
+    if (!activePreset || presets.length <= 1) return
+    const next = presets.filter((preset) => preset.id !== activePreset.id)
+    setPresets(next)
+    setActivePresetId(next[0].id)
+    applyPreset(next[0].id)
+  }
 
   // после отключения номер клиента, захваты и «кто двигал» больше не актуальны
   useEffect(() => {
@@ -430,6 +528,38 @@ export default function App() {
 
       <main className="layout">
         <section className="panel fader-panel">
+          {activePreset && (
+            <div className="preset-bar">
+              <label className="field">
+                Пресет
+                <select value={activePreset.id} onChange={(e) => applyPreset(e.target.value)}>
+                  {presets.map((preset) => (
+                    <option key={preset.id} value={preset.id}>{preset.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field preset-bar__name">
+                Название
+                <input
+                  value={activePreset.name}
+                  maxLength={32}
+                  onChange={(e) => setPresets((prev) => prev.map((preset) =>
+                    preset.id === activePreset.id ? { ...preset, name: e.target.value } : preset,
+                  ))}
+                />
+              </label>
+              <button onClick={savePreset} title="Запомнить текущие положения всех девяти фейдеров">
+                Сохранить значения
+              </button>
+              <button onClick={createPreset}>Новый</button>
+              <button onClick={deletePreset} disabled={presets.length <= 1} title="Удалить выбранный пресет">
+                Удалить
+              </button>
+              <span className={`preset-bar__state${presetDirty ? ' is-dirty' : ''}`}>
+                {presetDirty ? 'Есть несохранённые изменения' : 'Сохранено'}
+              </span>
+            </div>
+          )}
           <div className="faders">
             {faderIds.map((id) => {
               const owner = ownerOf(id)
@@ -533,17 +663,6 @@ export default function App() {
 
             <h2>Настройки</h2>
             <div className="row">
-              <label className="field">
-                Количество фейдеров
-                <input
-                  type="number"
-                  min={1}
-                  max={MAX_FADERS}
-                  className="num"
-                  value={settings.faderCount}
-                  onChange={(e) => setSettings((s) => ({ ...s, faderCount: clampCount(Number(e.target.value)) }))}
-                />
-              </label>
               <label className="field">
                 Интервал отправки, мс
                 <input
