@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DevicePanel } from './components/DevicePanel'
 import { PhonePanel } from './components/PhonePanel'
+import { PresetPanel } from './components/PresetPanel'
 import { Fader } from './components/Fader'
 import { LogPanel } from './components/LogPanel'
 import { StatusPanel } from './components/StatusPanel'
@@ -20,52 +21,9 @@ interface Settings {
 }
 
 const SETTINGS_KEY = 'fader-ui:settings'
-const PRESETS_KEY = 'fader-ui:presets'
 const SERVER_PORT = 8765
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]']
 const FADER_COUNT = 9
-const DEFAULT_PRESET_COUNT = 4
-
-interface Preset {
-  id: string
-  name: string
-  values: number[]
-}
-
-function makeDefaultPresets(): Preset[] {
-  return Array.from({ length: DEFAULT_PRESET_COUNT }, (_, i) => ({
-    id: `preset-${i + 1}`,
-    name: `Пресет ${i + 1}`,
-    values: Array(FADER_COUNT).fill(0),
-  }))
-}
-
-function loadPresets(): Preset[] {
-  try {
-    const raw = localStorage.getItem(PRESETS_KEY)
-    if (!raw) return makeDefaultPresets()
-    const data: unknown = JSON.parse(raw)
-    if (!Array.isArray(data)) return makeDefaultPresets()
-    const presets = data.flatMap((item): Preset[] => {
-      if (!item || typeof item !== 'object') return []
-      const p = item as Partial<Preset>
-      if (typeof p.id !== 'string' || typeof p.name !== 'string' || !Array.isArray(p.values)) return []
-      const values = Array.from({ length: FADER_COUNT }, (_, i) => {
-        const value = p.values?.[i]
-        return typeof value === 'number' && Number.isFinite(value) ? clampFader(value) : 0
-      })
-      return [{ id: p.id, name: p.name.slice(0, 32), values }]
-    })
-    return presets.length ? presets : makeDefaultPresets()
-  } catch {
-    return makeDefaultPresets()
-  }
-}
-
-/**
- * Сервер на том же компьютере, что отдал страницу: открыли http://192.168.1.42:5173 на телефоне —
- * подключаемся к ws://192.168.1.42:8765. Так по Wi-Fi ничего не надо вводить руками.
- */
 function defaultUrl(): string {
   const host = location.hostname || 'localhost'
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
@@ -245,8 +203,6 @@ export default function App() {
   wsSendRef.current = ws.send
 
   const [settings, setSettings] = useState<Settings>(loadSettings)
-  const [presets, setPresets] = useState<Preset[]>(loadPresets)
-  const [activePresetId, setActivePresetId] = useState(() => loadPresets()[0]?.id ?? 'preset-1')
   const [lastSent, setLastSent] = useState<string | null>(null)
   const [seq, setSeq] = useState(0)
   const [rate, setRate] = useState(0)
@@ -255,11 +211,6 @@ export default function App() {
 
   const faderIds = Array.from({ length: FADER_COUNT }, (_, i) => i + 1)
   const testFader = Math.min(Math.max(1, settings.testFader), FADER_COUNT)
-  const activePreset = presets.find((preset) => preset.id === activePresetId) ?? presets[0]
-  const presetDirty = activePreset
-    ? faderIds.some((id, index) => (values[id] ?? 0) !== activePreset.values[index])
-    : false
-
   const seqRef = useRef(0)
   const sendTimesRef = useRef<number[]>([])
 
@@ -270,20 +221,6 @@ export default function App() {
       /* localStorage может быть недоступен — не критично */
     }
   }, [settings])
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(PRESETS_KEY, JSON.stringify(presets))
-    } catch {
-      /* localStorage может быть недоступен — пресеты останутся до перезагрузки страницы */
-    }
-  }, [presets])
-
-  useEffect(() => {
-    if (!presets.some((preset) => preset.id === activePresetId) && presets[0]) {
-      setActivePresetId(presets[0].id)
-    }
-  }, [presets, activePresetId])
 
   useEffect(() => {
     // флаг на уровне модуля: в dev StrictMode эффекты запускаются дважды
@@ -421,55 +358,6 @@ export default function App() {
     sendValue(id, c, true)
   }
 
-  const applyPreset = (presetId: string) => {
-    const preset = presets.find((item) => item.id === presetId)
-    if (!preset) return
-    setActivePresetId(preset.id)
-    let skipped = 0
-    faderIds.forEach((id, index) => {
-      if (lockedByOther(id)) {
-        skipped++
-        return
-      }
-      setExact(id, preset.values[index] ?? 0)
-    })
-    log(
-      skipped ? 'warn' : 'info',
-      skipped
-        ? `Пресет «${preset.name}» применён частично: занято фейдеров ${skipped}`
-        : `Применён пресет «${preset.name}»`,
-    )
-  }
-
-  const savePreset = () => {
-    if (!activePreset) return
-    const snapshot = faderIds.map((id) => values[id] ?? 0)
-    setPresets((prev) => prev.map((preset) =>
-      preset.id === activePreset.id ? { ...preset, values: snapshot } : preset,
-    ))
-    log('info', `Значения сохранены в пресет «${activePreset.name}»`)
-  }
-
-  const createPreset = () => {
-    const nextNumber = presets.length + 1
-    const preset: Preset = {
-      id: `preset-${Date.now()}`,
-      name: `Пресет ${nextNumber}`,
-      values: faderIds.map((id) => values[id] ?? 0),
-    }
-    setPresets((prev) => [...prev, preset])
-    setActivePresetId(preset.id)
-    log('info', `Создан пресет «${preset.name}» с текущими значениями`)
-  }
-
-  const deletePreset = () => {
-    if (!activePreset || presets.length <= 1) return
-    const next = presets.filter((preset) => preset.id !== activePreset.id)
-    setPresets(next)
-    setActivePresetId(next[0].id)
-    applyPreset(next[0].id)
-  }
-
   // после отключения номер клиента, захваты и «кто двигал» больше не актуальны
   useEffect(() => {
     if (ws.status !== 'connected') {
@@ -528,38 +416,17 @@ export default function App() {
 
       <main className="layout">
         <section className="panel fader-panel">
-          {activePreset && (
-            <div className="preset-bar">
-              <label className="field">
-                Пресет
-                <select value={activePreset.id} onChange={(e) => applyPreset(e.target.value)}>
-                  {presets.map((preset) => (
-                    <option key={preset.id} value={preset.id}>{preset.name}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="field preset-bar__name">
-                Название
-                <input
-                  value={activePreset.name}
-                  maxLength={32}
-                  onChange={(e) => setPresets((prev) => prev.map((preset) =>
-                    preset.id === activePreset.id ? { ...preset, name: e.target.value } : preset,
-                  ))}
-                />
-              </label>
-              <button onClick={savePreset} title="Запомнить текущие положения всех девяти фейдеров">
-                Сохранить значения
-              </button>
-              <button onClick={createPreset}>Новый</button>
-              <button onClick={deletePreset} disabled={presets.length <= 1} title="Удалить выбранный пресет">
-                Удалить
-              </button>
-              <span className={`preset-bar__state${presetDirty ? ' is-dirty' : ''}`}>
-                {presetDirty ? 'Есть несохранённые изменения' : 'Сохранено'}
-              </span>
-            </div>
-          )}
+          <PresetPanel
+            key={`${settings.url}:${isConnected}`}
+            serverUrl={settings.url}
+            connected={isConnected}
+            values={values}
+            log={log}
+            onBeforeApply={() => {
+              for (const id of faderIds) cancelPending(id)
+              incomingRef.current.clear()
+            }}
+          />
           <div className="faders">
             {faderIds.map((id) => {
               const owner = ownerOf(id)

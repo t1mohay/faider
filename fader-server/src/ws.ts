@@ -126,9 +126,23 @@ function checkSeq(client: ClientInfo, seq: number) {
   }
 }
 
-export function attachWebSocket(server: Server, hwManager: HwManager) {
+export function attachWebSocket(server: Server, hwManager: HwManager, heartbeatMs = config.wsHeartbeatMs) {
   hw = hwManager
   const wss = new WebSocketServer({ server })
+
+  const awaitingPong = new WeakSet<WebSocket>()
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.readyState !== WebSocket.OPEN) continue
+      if (awaitingPong.has(ws)) {
+        log.warn(`client#${sockets.get(ws)?.id}: нет ответа на ping, закрываю соединение`)
+        ws.terminate()
+        continue
+      }
+      awaitingPong.add(ws)
+      ws.ping()
+    }
+  }, heartbeatMs)
 
   // Сводка раз в секунду — когда LOG_EACH=0 и сообщений слишком много для построчного лога
   let perSecond = 0
@@ -141,6 +155,7 @@ export function attachWebSocket(server: Server, hwManager: HwManager) {
   }, 1000)
 
   wss.on('connection', (ws, req) => {
+    ws.on('pong', () => awaitingPong.delete(ws))
     const client: ClientInfo = {
       id: nextClientId++,
       address: req.socket.remoteAddress ?? '?',
@@ -249,6 +264,9 @@ export function attachWebSocket(server: Server, hwManager: HwManager) {
     ws.on('error', (err) => log.error(`client#${client.id}: ${err.message}`))
   })
 
-  wss.on('close', () => clearInterval(summary))
+  wss.on('close', () => {
+    clearInterval(heartbeat)
+    clearInterval(summary)
+  })
   return wss
 }

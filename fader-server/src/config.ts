@@ -1,5 +1,9 @@
 /** Настройки через переменные окружения. Пример: PORT=9000 LATENCY_MS=50 npm run dev */
 
+import { fileURLToPath } from 'node:url'
+
+export const presetsFile = process.env.PRESETS_FILE || fileURLToPath(new URL('../data/presets.json', import.meta.url))
+
 function num(name: string, def: number): number {
   const v = Number(process.env[name])
   return Number.isFinite(v) && process.env[name] !== '' && process.env[name] !== undefined ? v : def
@@ -11,6 +15,13 @@ function bool(name: string, def: boolean): boolean {
   return !['0', 'false', 'no', 'off'].includes(v.toLowerCase())
 }
 
+const simFaderIds = (process.env.SIM_HW_IDS || process.env.SIM_HW_ID || '')
+  .split(',')
+  .filter((id) => id.trim() !== '')
+  .map(Number)
+  .filter((id) => Number.isInteger(id) && id >= 0 && id <= 127)
+const heartbeatMs = num('WS_HEARTBEAT_MS', 5000)
+
 export const config = {
   /** Порт HTTP и WebSocket (общий). Фронт по умолчанию стучится в ws://localhost:8765 */
   port: num('PORT', 8765),
@@ -20,6 +31,8 @@ export const config = {
   ack: bool('ACK', true),
   /** Искусственная задержка ответа, мс — проверить, как фронт ведёт себя на «медленном» сервере. */
   latencyMs: num('LATENCY_MS', 0),
+  /** Интервал ping; если к следующей проверке нет pong, закрываем соединение. */
+  wsHeartbeatMs: heartbeatMs >= 1 && heartbeatMs <= 2_147_483_647 ? heartbeatMs : 5000,
   /** Печатать в консоль каждое сообщение (при 0 — только сводку раз в секунду). */
   logEach: bool('LOG_EACH', true),
   /** Сколько последних сообщений хранить для GET /api/history. */
@@ -40,6 +53,6 @@ export const config = {
    * после последнего изменения. Захват ручкой (grab) держится, пока её не отпустят.
    */
   lockMs: num('LOCK_MS', 500),
-  /** Какой фейдер двигает имитация. */
-  simHwId: num('SIM_HW_ID', 1),
+  /** Номера MIDI CC фейдеров, которые двигает имитация. */
+  simHwIds: simFaderIds.length > 0 ? [...new Set(simFaderIds)] : Array.from({ length: 9 }, (_, index) => index + 1),
 }
