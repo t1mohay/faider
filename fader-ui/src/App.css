@@ -51,7 +51,7 @@ input:disabled, select:disabled { opacity: .6; }
 .app { max-width: 1200px; margin: 0 auto; padding: 16px; }
 
 .topbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 16px; }
-.conn { display: flex; gap: 8px; flex: 1; max-width: 480px; }
+.conn { display: flex; gap: 8px; flex: 1; min-width: 0; max-width: 480px; }
 .conn__url { flex: 1; min-width: 0; font-family: var(--mono); }
 
 .layout {
@@ -85,6 +85,7 @@ input:disabled, select:disabled { opacity: .6; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .check { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); cursor: pointer; }
 .hint { text-align: center; font-size: 12px; color: var(--warn); margin: 12px 0 0; }
+.controls code { overflow-wrap: anywhere; }
 
 /* ---------- Фейдер ---------- */
 .fader { display: flex; flex-direction: column; align-items: center; gap: 8px; user-select: none; }
@@ -212,3 +213,72 @@ input:disabled, select:disabled { opacity: .6; }
 
 /* мелкая подпись рядом с числом в счётчиках: «ср. 4 · макс 12» */
 .small-inline { font-size: 11px; white-space: nowrap; }
+
+/* На планшете служебные панели не сжимают микшер. */
+@media (max-width: 900px) {
+  .layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'fader' 'side' 'log'; }
+  .side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+}
+
+@media (max-width: 640px) {
+  .app {
+    padding: 12px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .topbar { align-items: stretch; gap: 10px; margin-bottom: 12px; }
+  .topbar h1 { width: 100%; }
+  .conn { flex-basis: 100%; max-width: none; }
+  button, input, select { min-height: 44px; }
+  input, select { font-size: 16px; }
+  button { touch-action: manipulation; }
+  .panel { padding: 12px; min-width: 0; }
+  .layout, .side { gap: 12px; }
+  .side { display: flex; }
+  .field { min-width: 0; }
+  .field input, .field select { max-width: 100%; min-width: 0; }
+  .preset-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .preset-bar .field { min-width: 0; grid-column: 1 / -1; }
+  .preset-bar button { min-width: 0; padding: 8px; overflow-wrap: anywhere; }
+  .preset-bar__state, .preset-bar > p { grid-column: 1 / -1; overflow-wrap: anywhere; }
+  .faders {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px 4px;
+    overflow: visible;
+    padding: 12px 0;
+  }
+  .fader-strip { width: auto; min-width: 0; }
+  .fader { gap: 6px; width: 100%; }
+  .fader__label { font-size: 11px; letter-spacing: 0; }
+  .fader__value { font-size: 28px; min-width: 0; }
+  .fader__body { gap: 4px; height: 248px; padding: 22px 0; }
+  .fader__ticks { width: 26px; font-size: 9px; }
+  .fader__track { width: 48px; }
+  .fader__knob { height: 44px; }
+  .fader-strip__note { overflow-wrap: anywhere; }
+  .status__conn { flex-wrap: wrap; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stats dd { overflow-wrap: anywhere; }
+  .small-inline { white-space: normal; }
+  .device__select { flex-basis: 100%; width: 100%; }
+  .controls .row > button { min-width: 44px; }
+  .controls code { overflow-wrap: anywhere; }
+  .phone__info { min-width: 0; flex-basis: 100%; }
+  .log__filters { flex-basis: 100%; }
+  .chip { min-height: 44px; padding: 8px 10px; }
+  .check { min-height: 44px; }
+  .check input { width: 20px; height: 20px; min-height: 0; }
+  .log__actions { flex-wrap: wrap; width: 100%; }
+  .log__actions button { flex: 1; }
+  .log__list { height: 240px; }
+  .log__row { grid-template-columns: 88px minmax(0, 1fr); gap: 2px 6px; padding: 6px 8px; }
+  .log__text { grid-column: 1 / -1; }
+}
+
+/* Крупные цели касания и в альбомной ориентации телефона. */
+@media (pointer: coarse) {
+  button, input, select, .check, .chip { min-height: 44px; }
+  .check input { min-height: 0; }
+  .fader__knob { height: 44px; }
+  .fader__body { padding-top: 22px; padding-bottom: 22px; }
+}
