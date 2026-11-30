@@ -14,6 +14,12 @@ interface Props {
   values: Record<number, number>
   log: Logger
   onBeforeApply: () => void
+  channelNames: {
+    activeId: string
+    select: (id: string) => void
+    save: (id: string) => void
+    remove: (id: string) => void
+  }
 }
 
 function apiUrl(serverUrl: string): string {
@@ -42,9 +48,9 @@ async function request<T>(base: string, path = '', method = 'GET', name?: string
 }
 
 /** Общие пресеты сервера: переключение применяет их одним HTTP-запросом, state приходят по WebSocket. */
-export function PresetPanel({ serverUrl, connected, values, log, onBeforeApply }: Props) {
+export function PresetPanel({ serverUrl, connected, values, log, onBeforeApply, channelNames }: Props) {
   const [presets, setPresets] = useState<Preset[]>([])
-  const [selectedId, setSelectedId] = useState('')
+  const [selectedId, setSelectedId] = useState(channelNames.activeId)
   const [name, setName] = useState('Пресет 1')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -54,6 +60,10 @@ export function PresetPanel({ serverUrl, connected, values, log, onBeforeApply }
   const inFlight = useRef(false)
   const selected = presets.find((preset) => preset.id === selectedId)
   const changed = selected?.id === appliedId && selected.faders.some(({ id, value }) => values[id] !== value)
+
+  useEffect(() => {
+    if (selected) setName(selected.name)
+  }, [selected?.id, selected?.name])
 
   useEffect(() => {
     mounted.current = true
@@ -111,6 +121,7 @@ export function PresetPanel({ serverUrl, connected, values, log, onBeforeApply }
       await request<Preset>(base, `/${encodeURIComponent(id)}/apply`, 'POST')
       if (!mounted.current) return
       setSelectedId(id)
+      channelNames.select(id)
       setName(preset.name)
       setAppliedId(id)
       setNotice(`Применён: ${preset.name}`)
@@ -123,6 +134,7 @@ export function PresetPanel({ serverUrl, connected, values, log, onBeforeApply }
     if (!mounted.current) return
     setPresets((prev) => [...prev, preset])
     setSelectedId(preset.id)
+    channelNames.save(preset.id)
     setName(preset.name)
     setAppliedId('')
     setNotice('Текущие положения сохранены новым пресетом')
@@ -141,6 +153,7 @@ export function PresetPanel({ serverUrl, connected, values, log, onBeforeApply }
     await request<void>(base, `/${encodeURIComponent(selected.id)}`, 'DELETE')
     if (mounted.current) {
       setPresets((prev) => prev.filter((item) => item.id !== selected.id))
+      channelNames.remove(selected.id)
       setSelectedId('')
       setAppliedId('')
       setNotice('Пресет удалён')

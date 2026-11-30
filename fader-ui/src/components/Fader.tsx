@@ -10,6 +10,8 @@ interface FaderProps {
   /** Вызывается, когда пользователь отпустил ручку. */
   onRelease?: (value: number) => void
   label?: string
+  name?: string
+  onRename?: (name: string) => void
   /** Фейдер занят другим — ручка не реагирует, а начатое движение прерывается. */
   disabled?: boolean
 }
@@ -21,7 +23,7 @@ const TICKS = [0, 25, 50, 75, 100]
  * Вертикальный фейдер на pointer events: работает мышью, пальцем и с клавиатуры.
  * Сделан руками, а не через повёрнутый <input type="range">, — так стабильнее на тачскринах.
  */
-export function Fader({ value, onChange, onGrab, onRelease, label, disabled = false }: FaderProps) {
+export function Fader({ value, onChange, onGrab, onRelease, label, name, onRename, disabled = false }: FaderProps) {
   const trackRef = useRef<HTMLDivElement>(null)
   const [dragging, setDragging] = useState(false)
 
@@ -80,7 +82,22 @@ export function Fader({ value, onChange, onGrab, onRelease, label, disabled = fa
 
   return (
     <div className={`fader${disabled ? ' is-locked' : ''}`}>
-      {label && <div className="fader__label">{label}</div>}
+      {onRename ? (
+        <>
+        {label && <div className="fader__label">{label}</div>}
+        <input
+          className="fader__name"
+          aria-label={`Название канала: ${label ?? 'фейдер'}`}
+          title="Название канала — сохраняется в этом браузере"
+          placeholder="Название"
+          value={name ?? ''}
+          maxLength={32}
+          onChange={(e) => onRename(e.target.value)}
+          onBlur={(e) => onRename(e.target.value.trim())}
+          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+        />
+        </>
+      ) : label && <div className="fader__label">{label}</div>}
       <div className="fader__value">
         {faderToPercent(value)}%
         <span className="fader__raw">{value}</span>
@@ -98,7 +115,7 @@ export function Fader({ value, onChange, onGrab, onRelease, label, disabled = fa
           className={`fader__track${dragging ? ' is-dragging' : ''}`}
           role="slider"
           tabIndex={0}
-          aria-label={label ?? 'Фейдер'}
+          aria-label={name?.trim() ? `${label}: ${name.trim()}` : label ?? 'Фейдер'}
           aria-orientation="vertical"
           aria-valuemin={FADER_MIN}
           aria-valuemax={FADER_MAX}

@@ -7,6 +7,7 @@ import { LogPanel } from './components/LogPanel'
 import { StatusPanel } from './components/StatusPanel'
 import { useLogger } from './hooks/useLogger'
 import { useWebSocket } from './hooks/useWebSocket'
+import { useChannelNames } from './hooks/useChannelNames'
 import { FADER_MAX, clampFader, makeFaderMessage } from './lib/protocol'
 import type { FaderSource, HwStatusMessage, LockOwner, ServerMessage, StateMessage } from './lib/protocol'
 import type { RttStats } from './components/StatusPanel'
@@ -203,6 +204,7 @@ export default function App() {
   wsSendRef.current = ws.send
 
   const [settings, setSettings] = useState<Settings>(loadSettings)
+  const channelNames = useChannelNames(settings.url)
   const [lastSent, setLastSent] = useState<string | null>(null)
   const [seq, setSeq] = useState(0)
   const [rate, setRate] = useState(0)
@@ -421,12 +423,15 @@ export default function App() {
             serverUrl={settings.url}
             connected={isConnected}
             values={values}
+            channelNames={channelNames}
             log={log}
             onBeforeApply={() => {
               for (const id of faderIds) cancelPending(id)
               incomingRef.current.clear()
             }}
           />
+          <p className="muted small channel-names-hint">Нажмите на название над фейдером, чтобы изменить его. Названия сохраняются автоматически для выбранного пресета только в этом браузере.</p>
+          {channelNames.error && <p className="device__error" role="alert">{channelNames.error}</p>}
           <div className="faders">
             {faderIds.map((id) => {
               const owner = ownerOf(id)
@@ -436,6 +441,8 @@ export default function App() {
                 <div className="fader-strip" key={id}>
                   <Fader
                     label={`Фейдер #${id}`}
+                    name={channelNames.names[id]}
+                    onRename={(name) => channelNames.rename(id, name)}
                     value={values[id] ?? 0}
                     disabled={locked}
                     onChange={(v) => handleChange(id, v)}

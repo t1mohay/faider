@@ -90,6 +90,10 @@ input:disabled, select:disabled { opacity: .6; }
 /* ---------- Фейдер ---------- */
 .fader { display: flex; flex-direction: column; align-items: center; gap: 8px; user-select: none; }
 .fader__label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.fader__name { width: 100%; min-width: 0; max-width: 120px; padding: 6px 4px; text-align: center; font-size: 13px; border-color: transparent; border-bottom-color: var(--border); background: transparent; text-overflow: ellipsis; }
+.fader__name:hover { border-color: var(--muted); }
+.fader__name::placeholder { color: var(--muted); opacity: 1; }
+.channel-names-hint { margin-bottom: 12px; }
 .fader__value { font-family: var(--mono); font-size: 32px; font-weight: 600; color: var(--accent); min-width: 4ch; text-align: center; }
 .fader__raw { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
 .fader__body { display: flex; gap: 10px; height: 340px; padding: 12px 0; }
@@ -250,6 +254,7 @@ input:disabled, select:disabled { opacity: .6; }
   .fader-strip { width: auto; min-width: 0; }
   .fader { gap: 6px; width: 100%; }
   .fader__label { font-size: 11px; letter-spacing: 0; }
+  .fader__name { font-size: 16px; max-width: 100%; }
   .fader__value { font-size: 28px; min-width: 0; }
   .fader__body { gap: 4px; height: 248px; padding: 22px 0; }
   .fader__ticks { width: 26px; font-size: 9px; }
